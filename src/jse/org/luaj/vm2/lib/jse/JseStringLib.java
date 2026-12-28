@@ -21,19 +21,17 @@
 ******************************************************************************/
 package org.luaj.vm2.lib.jse;
 
+/**
+ * Compatibility subclass of {@link org.luaj.vm2.lib.StringLib}.
+ *
+ * <p>Upstream 3.0.2 用本类覆盖 {@code format(String, double)}，转调
+ * {@link java.lang.String#format} 来修浮点精度。那带来两个问题：依赖默认 Locale
+ * （德语/法语环境小数点是逗号）、且只有 JsePlatform 生效（自定义 Globals 仍走坏实现）。
+ * MiniShell fork 把格式化统一收进 core {@code StringLib.FormatDesc}，这里不再覆盖。
+ */
 public class JseStringLib extends org.luaj.vm2.lib.StringLib {
 	
 	/** public constructor */
 	public JseStringLib() {
-	}
-
-	protected String format(String src, double x) {
-		String out;
-		try {
-			out = String.format(src, new Object[] {Double.valueOf(x)});
-		} catch (Throwable e) {
-			out = super.format(src, x);
-		}
-		return out;
 	}
 }

@@ -1,3 +1,11 @@
+# MiniShell LuaJ fork (3.0.2-minishell.1)
+
+本仓库是 LuaJ 3.0.2 的 MiniShell 自维护分支，在完整上游源码上叠加 5 个文件的补丁
+（format/Locale 修复、采样式指令预算钩子、`LuaThread.cancel()`）。
+补丁说明见 [MINISHELL-FORK.md](MINISHELL-FORK.md)；构建与回归：`bash build-minishell.sh`、`bash test-minishell.sh`。
+
+---
+
 # This is a fork!
 <div style="border: 1px dotted red; margin: 1.em 0.5em; font-weight: bold; color: red;">
 This repository has been forked from the original CVS sources of Luaj.

@@ -279,14 +279,9 @@ public class StringLib extends TwoArgFunction {
 							case 'q':
 								addquoted( result, args.checkstring( arg ) );
 								break;
-							case 's': {
-								LuaString s = args.checkstring( arg );
-								if ( fdsc.precision == -1 && s.length() >= 100 ) {
-									result.append( s );
-								} else {
-									fdsc.format( result, s );
-								}
-							}	break;
+							case 's':
+								fdsc.format( result, args.checkstring( arg ) );
+								break;
 							default:
 								error("invalid option '%"+(char)fdsc.conversion+"' to 'format'");
 								break;
@@ -398,86 +393,124 @@ public class StringLib extends TwoArgFunction {
 		}
 		
 		public void format(Buffer buf, byte c) {
-			// TODO: not clear that any of width, precision, or flags apply here.
-			buf.append(c);
+			int nspaces = width > 1 ? width - 1 : 0;
+			if ( !leftAdjust )
+				pad( buf, ' ', nspaces );
+			buf.append( c );
+			if ( leftAdjust )
+				pad( buf, ' ', nspaces );
 		}
 		
 		public void format(Buffer buf, long number) {
+			final boolean signed = ( conversion == 'd' || conversion == 'i' );
+			final boolean negative = signed && number < 0;
 			String digits;
-			
+
 			if ( number == 0 && precision == 0 ) {
 				digits = "";
-			} else {
-				int radix;
-				switch ( conversion ) {
-				case 'x':
-				case 'X':
-					radix = 16;
-					break;
-				case 'o':
-					radix = 8;
-					break;
-				default:
-					radix = 10;
-					break;
-				}
-				digits = Long.toString( number, radix );
+			} else if ( conversion == 'x' || conversion == 'X' ) {
+				// Lua/C 语义：x/X/o/u 按无符号位模式输出（-1 → ffffffffffffffff），不是 "-1"
+				digits = Long.toHexString( number );
 				if ( conversion == 'X' )
 					digits = digits.toUpperCase();
+			} else if ( conversion == 'o' ) {
+				digits = Long.toOctalString( number );
+			} else if ( conversion == 'u' ) {
+				digits = unsignedDecimal( number );
+			} else {
+				digits = Long.toString( number );
+				if ( negative )
+					digits = digits.substring( 1 ); // 含 Long.MIN_VALUE：去掉 '-' 后是 19 位数字串
 			}
-			
-			int minwidth = digits.length();
-			int ndigits = minwidth;
-			int nzeros;
-			
-			if ( number < 0 ) {
-				ndigits--;
-			} else if ( explicitPlus || space ) {
-				minwidth++;
+
+			String sign = negative ? "-" : ( explicitPlus ? "+" : ( space ? " " : "" ) );
+			String prefix = "";
+			if ( alternateForm ) {
+				if ( ( conversion == 'x' || conversion == 'X' ) && number != 0 )
+					prefix = ( conversion == 'X' ? "0X" : "0x" );
+				else if ( conversion == 'o' && ( digits.length() == 0 || digits.charAt( 0 ) != '0' ) )
+					prefix = "0";
 			}
-			
-			if ( precision > ndigits )
-				nzeros = precision - ndigits;
-			else if ( precision == -1 && zeroPad && width > minwidth )
-				nzeros = width - minwidth;
-			else
-				nzeros = 0;
-			
-			minwidth += nzeros;
-			int nspaces = width > minwidth ? width - minwidth : 0;
-			
+
+			int nzeros = 0;
+			if ( precision > digits.length() )
+				nzeros = precision - digits.length();
+			else if ( precision == -1 && zeroPad && width > sign.length() + prefix.length() + digits.length() )
+				nzeros = width - sign.length() - prefix.length() - digits.length();
+
+			int nspaces = width > sign.length() + prefix.length() + nzeros + digits.length()
+					? width - sign.length() - prefix.length() - nzeros - digits.length() : 0;
+
 			if ( !leftAdjust )
 				pad( buf, ' ', nspaces );
-			
-			if ( number < 0 ) {
-				if ( nzeros > 0 ) {
-					buf.append( (byte)'-' );
-					digits = digits.substring( 1 );
-				}
-			} else if ( explicitPlus ) {
-				buf.append( (byte)'+' );
-			} else if ( space ) {
-				buf.append( (byte)' ' );
-			}
-			
+			buf.append( sign );
+			buf.append( prefix );
 			if ( nzeros > 0 )
 				pad( buf, '0', nzeros );
-			
 			buf.append( digits );
-			
 			if ( leftAdjust )
 				pad( buf, ' ', nspaces );
 		}
 		
 		public void format(Buffer buf, double x) {
-			buf.append( StringLib.this.format(src, x) );
+			// Lua 5.2 / C printf 语义的浮点格式化：与默认 Locale 无关（Locale.ROOT），
+			// 并补上上游 3.0.2 缺的：inf/nan 小写字面量、%g 去尾零、宽度/补零/符号标志。
+			final char conv = Character.toLowerCase( (char) conversion );
+			final boolean upper = ( conversion == 'E' || conversion == 'F' || conversion == 'G' );
+			final int prec = ( conv == 'g' )
+					? ( precision < 0 ? 6 : ( precision == 0 ? 1 : precision ) )
+					: ( precision < 0 ? 6 : precision );
+
+			String sign = "";
+			String body;
+			if ( Double.isNaN( x ) ) {
+				body = upper ? "NAN" : "nan";
+			} else if ( Double.isInfinite( x ) ) {
+				body = upper ? "INF" : "inf";
+				if ( x < 0 ) sign = "-";
+				else if ( explicitPlus ) sign = "+";
+				else if ( space ) sign = " ";
+			} else {
+				double v = x;
+				if ( v < 0 || ( v == 0 && 1.0 / v < 0 ) ) { sign = "-"; v = -v; }
+				else if ( explicitPlus ) sign = "+";
+				else if ( space ) sign = " ";
+				body = String.format( java.util.Locale.ROOT, "%." + prec + conv, v );
+				if ( conv == 'g' && !alternateForm )
+					body = trimG( body );
+				if ( upper )
+					body = body.toUpperCase( java.util.Locale.ROOT );
+			}
+
+			int nspaces = width > sign.length() + body.length() ? width - sign.length() - body.length() : 0;
+			boolean padZero = zeroPad && !Double.isNaN( x ) && !Double.isInfinite( x );
+			if ( leftAdjust ) {
+				buf.append( sign );
+				buf.append( body );
+				pad( buf, ' ', nspaces );
+			} else if ( padZero ) {
+				buf.append( sign );
+				pad( buf, '0', nspaces );
+				buf.append( body );
+			} else {
+				pad( buf, ' ', nspaces );
+				buf.append( sign );
+				buf.append( body );
+			}
 		}
 		
 		public void format(Buffer buf, LuaString s) {
 			int nullindex = s.indexOf( (byte)'\0', 0 );
 			if ( nullindex != -1 )
 				s = s.substring( 0, nullindex );
-			buf.append(s);
+			if ( precision >= 0 && s.length() > precision )
+				s = s.substring( 0, precision ); // %s 的精度是最大输出字节数（与 C/Lua 一致）
+			int nspaces = width > s.length() ? width - s.length() : 0;
+			if ( !leftAdjust )
+				pad( buf, ' ', nspaces );
+			buf.append( s );
+			if ( leftAdjust )
+				pad( buf, ' ', nspaces );
 		}
 		
 		public final void pad(Buffer buf, char c, int n) {
@@ -487,8 +520,37 @@ public class StringLib extends TwoArgFunction {
 		}
 	}
 	
+	/** 十进制无符号输出（%u）：Long.MIN_VALUE 及以上都要按 2^64 位模式解释，Android API 25 没有 Long.toUnsignedString。 */
+	private static String unsignedDecimal( long n ) {
+		if ( n >= 0 )
+			return Long.toString( n );
+		return new java.math.BigInteger( Long.toString( n ) )
+				.add( java.math.BigInteger.ONE.shiftLeft( 64 ) ).toString();
+	}
+	
+	/** 去掉 Java %g 保留的尾零（C printf %g：最多 precision 位有效数字并去掉尾零/尾点）。 */
+	private static String trimG( String s ) {
+		int e = s.indexOf( 'e' );
+		String mant = e < 0 ? s : s.substring( 0, e );
+		String exp = e < 0 ? "" : s.substring( e );
+		int dot = mant.indexOf( '.' );
+		if ( dot >= 0 ) {
+			int end = mant.length();
+			while ( end > dot + 1 && mant.charAt( end - 1 ) == '0' )
+				end--;
+			if ( end == dot + 1 )
+				end = dot;
+			mant = mant.substring( 0, end );
+		}
+		return mant + exp;
+	}
+	
 	protected String format(String src, double x) {
-		return String.valueOf(x);
+		try {
+			return String.format( java.util.Locale.ROOT, src, new Object[] { Double.valueOf( x ) } );
+		} catch ( Throwable e ) {
+			return String.valueOf( x );
+		}
 	}
 	
 	/**
@@ -644,11 +706,11 @@ public class StringLib extends TwoArgFunction {
 	 * 
 	 * Receives a string and returns a copy of this string with all uppercase letters
 	 * changed to lowercase. All other characters are left unchanged.
-	 * The definition of what an uppercase letter is depends on the current locale.
+	 * 固定用 Locale.ROOT：不随设备默认 Locale 变化（土耳其语环境 "I".toLowerCase() → "ı" 的坑）。
 	 */
 	static final class lower extends OneArgFunction {
 		public LuaValue call(LuaValue arg) {
-			return valueOf( arg.checkjstring().toLowerCase() );
+			return valueOf( arg.checkjstring().toLowerCase( java.util.Locale.ROOT ) );
 		}
 	}
 
@@ -738,11 +800,11 @@ public class StringLib extends TwoArgFunction {
 	 * 
 	 * Receives a string and returns a copy of this string with all lowercase letters
 	 * changed to uppercase. All other characters are left unchanged.
-	 * The definition of what a lowercase letter is depends on the current locale.
+	 * 固定用 Locale.ROOT：不随设备默认 Locale 变化（土耳其语环境 "i".toUpperCase() → "İ" 的坑）。
 	 */
 	static final class upper extends OneArgFunction {
 		public LuaValue call(LuaValue arg) {
-			return valueOf(arg.checkjstring().toUpperCase());
+			return valueOf(arg.checkjstring().toUpperCase( java.util.Locale.ROOT ));
 		}
 	}
 	

@@ -156,6 +156,23 @@ public class LuaThread extends LuaValue {
 		return this.state.function == null;
 	}
 
+	/**
+	 * MiniShell fork: cancel a suspended (or not-yet-started) coroutine so its Java
+	 * runner thread exits promptly instead of waiting for GC / the 5s orphan poll.
+	 * Used by LuaHost.close() on app reload/shutdown to avoid lingering Coroutine-N
+	 * threads for pending awaits.
+	 */
+	public void cancel() {
+		final State s = this.state;
+		synchronized (s) {
+			if (s.status == STATUS_SUSPENDED || s.status == STATUS_INITIAL) {
+				s.cancelled = true;
+				s.status = STATUS_DEAD;
+				s.notifyAll();
+			}
+		}
+	}
+
 	public Varargs resume(Varargs args) {
 		final LuaThread.State s = this.state;
 		if (s.status > LuaThread.STATUS_SUSPENDED)
@@ -184,6 +201,7 @@ public class LuaThread extends LuaValue {
 		public int bytecodes;
 		
 		public int status = LuaThread.STATUS_INITIAL;
+		volatile boolean cancelled;
 
 		State(Globals globals, LuaThread lua_thread, LuaValue function) {
 			this.globals = globals;
@@ -241,6 +259,10 @@ public class LuaThread extends LuaValue {
 				this.notify();
 				do {
 					this.wait(thread_orphan_check_interval);
+					if (this.cancelled) {
+						this.status = STATUS_DEAD;
+						throw new OrphanedThread();
+					}
 					if (this.lua_thread.get() == null) {
 						this.status = STATUS_DEAD;
 						throw new OrphanedThread();

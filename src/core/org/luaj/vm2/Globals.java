@@ -138,6 +138,56 @@ public class Globals extends LuaTable {
 	/** The DebugLib instance loaded into this Globals, or null if debugging is not enabled */
 	public DebugLib debuglib;
 
+	/**
+	 * Optional low-overhead instruction sampler (MiniShell fork extension).
+	 *
+	 * <p>When set, the interpreter calls {@link #onInstructionSample} about once every
+	 * 2^{@link #INSTRUCTION_SAMPLE_SHIFT} (4096) Lua VM instructions instead of invoking
+	 * {@link DebugLib#onInstruction} on <em>every</em> instruction.  A host that only needs
+	 * periodic budget/profiling checks can leave {@link #debuglib} null and pay almost no
+	 * per-instruction cost.  When both are set, both are invoked.
+	 */
+	public InstructionSampler instructionSampler;
+
+	/** Callback for {@link Globals#instructionSampler}. */
+	public interface InstructionSampler {
+		void onInstructionSample(LuaClosure closure, int pc);
+	}
+
+	/** log2 of the number of Lua VM instructions between {@link InstructionSampler} samples. */
+	public static final int INSTRUCTION_SAMPLE_SHIFT = 12;
+	public static final int INSTRUCTION_SAMPLE_MASK = (1 << INSTRUCTION_SAMPLE_SHIFT) - 1;
+
+	/**
+	 * Error thrown by an {@link InstructionSampler} to abort execution (e.g. a time-budget
+	 * watchdog).  {@link LuaClosure#execute} catches it while unwinding and records each active
+	 * Lua frame via {@link #record}, so a stack trace can be reported without paying
+	 * {@link DebugLib}'s per-call/return bookkeeping on the normal path.
+	 */
+	public static class InstructionAbort extends Error {
+		private static final long serialVersionUID = 1L;
+		/** Frames collected while unwinding: innermost first, each {@code source:line}. */
+		public final java.util.ArrayList<String> trace = new java.util.ArrayList<String>(16);
+
+		public InstructionAbort(String message) {
+			super(message);
+		}
+
+		public void record(Prototype p, int pc) {
+			if (trace.size() >= 64)
+				return;
+			String src = p != null && p.source != null ? p.source.tojstring() : "?";
+			if (src.startsWith("@"))
+				src = src.substring(1);
+			int slash = src.lastIndexOf('/');
+			if (slash >= 0)
+				src = src.substring(slash + 1);
+			int line = p != null && p.lineinfo != null && pc >= 0 && pc < p.lineinfo.length
+					? p.lineinfo[pc] : (p != null ? p.linedefined : -1);
+			trace.add(src + ":" + line);
+		}
+	}
+
 	/** Interface for module that converts a Prototype into a LuaFunction with an environment. */
 	public interface Loader {
 		/** Convert the prototype into a LuaFunction with the supplied environment. */

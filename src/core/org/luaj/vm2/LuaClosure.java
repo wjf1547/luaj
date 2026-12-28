@@ -21,6 +21,7 @@
 ******************************************************************************/
 package org.luaj.vm2;
 
+import org.luaj.vm2.lib.DebugLib;
 import org.luaj.vm2.lib.DebugLib.CallFrame;
 
 /**
@@ -191,15 +192,21 @@ public class LuaClosure extends LuaFunction {
 		// TODO: use linked list.
 		UpValue[] openups = p.p.length>0? new UpValue[stack.length]: null;
 		
-		// allow for debug hooks
-		if (globals != null && globals.debuglib != null)
-			globals.debuglib.onCall( this, varargs, stack );
+		// allow for debug hooks / sampled instruction listener
+		final Globals g = globals;
+		final DebugLib dbg = g != null ? g.debuglib : null;
+		final Globals.InstructionSampler sampler = g != null ? g.instructionSampler : null;
+		if (dbg != null)
+			dbg.onCall( this, varargs, stack );
+		int sampleCount = 0;
 
 		// process instructions
 		try {
 			for (; true; ++pc) {
-				if (globals != null && globals.debuglib != null)
-					globals.debuglib.onInstruction( pc, v, top );
+				if (dbg != null)
+					dbg.onInstruction( pc, v, top );
+				if (sampler != null && (++sampleCount & Globals.INSTRUCTION_SAMPLE_MASK) == 0)
+					sampler.onInstructionSample( this, pc );
 				
 				// pull out instruction
 				i = code[pc];
@@ -512,6 +519,9 @@ public class LuaClosure extends LuaFunction {
 			if (le.traceback == null)
 				processErrorHooks(le, p, pc);
 			throw le;
+		} catch ( Globals.InstructionAbort ia ) {
+			ia.record( p, pc );
+			throw ia;
 		} catch ( Exception e ) {
 			LuaError le = new LuaError(e);
 			processErrorHooks(le, p, pc);
@@ -521,8 +531,8 @@ public class LuaClosure extends LuaFunction {
 				for ( int u=openups.length; --u>=0; )
 					if ( openups[u] != null )
 						openups[u].close();
-			if (globals != null && globals.debuglib != null)
-				globals.debuglib.onReturn();
+			if (dbg != null)
+				dbg.onReturn();
 		}
 	}
 
